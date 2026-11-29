@@ -47,6 +47,26 @@ Ids refer to [design/programs-phase2.md](design/programs-phase2.md).
 | S18 | Approved mitigation | programs.js `sanitizeAnswers`, `db.enroll.answers` | — | Whitelisted answers stored only in the enrollment (backups + app lock); removed with the program | Implemented |
 | S19 | templates.js is loaded on demand | programs.js `loadTemplates` | Low | Same-origin script (CSP `script-src 'self'`), cached offline by the service worker; no change to the CSP needed | Implemented |
 
+## Design review: Progression add-on 2c (2026-11-29)
+Ids refer to [design/programs-phase2.md](design/programs-phase2.md) § 10.
+
+| ID | Risk | Affects | Severity | Proposed mitigation | Decision |
+|---|---|---|---|---|---|
+| S20 | Automatic weight steps add load too fast (light dumbbells +2.5 kg = +25 %, steps every session, steps in deload weeks) | F2 suggestions | Medium — injury risk | One step per exercise per 4 days; step ≤ 10 % of the weight; none in deload, test or taper weeks; main lifts ≤ 5 % above the 1RM-based weight; 1RM rules (S2, S12) unchanged | Accepted – implement |
+| S21 | Wrong pace targets from a bad entry (GPS error, treadmill typo, wrong unit) push a runner far too fast | F2 suggestions | Low–medium — overreaching | Plausibility ranges for times and paces; targets at most 3 % faster per new source; easy pace never faster than 5 km pace × 1.15; "by feel" kept | Accepted – implement |
+| S22 | New data stored for progression | F6 | — | None: everything is derived from existing logs and test values, so backups and app lock are unchanged | Not applicable |
+
+## Code review: Progression add-on 2c (2026-11-29)
+| ID | Risk | Location | Severity | Proposed fix | Decision |
+|---|---|---|---|---|---|
+| S20 | Approved mitigation | programs.js `pgDouble`, `pgShownDouble`, `pg-startsess` | — | Tested: +2.5 kg after full sets, same weight after a missed set, 4-day gap, no steps in deload weeks or after a scheme change, 1RM limit for main lifts, 12 kg dumbbell +1 kg (10 % cap), 6 kg dumbbell +1 rep, bodyweight +1 rep then "harder variant" | Implemented |
+| S21 | Approved mitigation | programs.js `pgPaceRef`, `pgPaceText`, `pgRunKind` | — | Tested: 5 km and 10 km tests, second test and faster run each capped at 3 %, implausible test and pace ignored, runs older than 60 days ignored, non-running items (bike, rower, sprints, court) get no pace | Implemented |
+| S23 | A progression-only plan (exercise without a 1RM link) could feed the 1RM/adjustment logic after a set | programs.js `pgAfterSet`, app.js `normalize` | Low — wrong adjustment | Such plans carry `dp: true`; `pgAfterSet` ignores them; `normalize` keeps only `dp === true` | Implemented (tested) |
+| — | All new text (reasons, paces, sources) | programs.js `pgItemHtml`, `pgSessionHtml` | — | Rendered through `esc`; values are numbers and dates only | Checked |
+
+Regression: 450 generated programs (8 templates × 1/3/6 months × 2–5 days × 3 levels × 2 equipment levels) pass the
+validator and render every session with the new suggestions; no console errors.
+
 ## Accepted risks
 | ID | Reason accepted | Accepted by user on |
 |---|---|---|

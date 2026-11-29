@@ -140,7 +140,7 @@ function normalize(d) {
     lifts: list(d.lifts, l => isId(l.id) && isDate(l.date) && isEx(l.ex) && {
       id: l.id, date: l.date, ex: l.ex, sets: list(l.sets, x => inRange(x.kg, 0, 2000) && inRange(x.reps, 0, 100000) && {kg: x.kg, reps: x.reps}, 200),
       ...(l.plan && inRange(l.plan.kg, 0, 2000) && inRange(l.plan.reps, 1, 100) && (RE_ITEMKEY.test(l.plan.key) || l.plan.key === undefined)
-        ? {plan: {kg: l.plan.kg, reps: l.plan.reps, main: l.plan.main === true, key: l.plan.key, bw: inRange(l.plan.bw, 0, 400) ? l.plan.bw : 0}} : {})}),
+        ? {plan: {kg: l.plan.kg, reps: l.plan.reps, main: l.plan.main === true, key: l.plan.key, bw: inRange(l.plan.bw, 0, 400) ? l.plan.bw : 0, ...(l.plan.dp === true ? {dp: true} : {})}} : {})}),
     custom: list(d.custom, e => isEx(e.id) && (e.kind === 's' || e.kind === 'c') && e.id[0] === e.kind && str(e.name) && {
       id: e.id, kind: e.kind, name: str(e.name), group: str(e.group, 40) || 'Other', custom: true,
       ...(e.kind === 's' ? {bw: e.bw === true} : {met: optNum(e.met, 0.5, 25) ?? 5}), ...(e.hidden === true ? {hidden: true} : {})}, 1000),

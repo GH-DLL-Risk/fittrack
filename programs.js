@@ -261,9 +261,135 @@ function pgSuggest(it, date) {
     text: rows.map(r => (r.lab ? r.lab + ' ' : '') + show(r.kg)).join(' · ') + unit};
 }
 
+/* ---------- double progression (2c, S20) ---------- */
+// target reps per set from a prescription: "3×12" → [12,12,12]; "12-10-10-8"; "3×8–12" → bottom 8, top 12; "5×2 @ 90%"
+function pgTargets(rx) {
+  let m = rx.match(/^(\d+)×(\d+)[–-](\d+)(?!\d|\s?%|\s?(m|s|km|min|sec)\b)/);
+  if (m && +m[1] <= 10) return {n: +m[1], reps: Array(+m[1]).fill(+m[3]), lo: +m[2], hi: +m[3]};
+  m = rx.match(/^(\d+)×(\d+)(?![\d–-]|\s?(m|s|km|min|sec)\b)/);
+  if (m && +m[1] <= 10) return {n: +m[1], reps: Array(+m[1]).fill(+m[2])};
+  m = rx.match(/^(\d+(?:-\d+)+)(?!\s?(m|s|km|min)\b)/);
+  if (m) { const r = m[1].split('-').map(Number); if (r.length <= 10) return {n: r.length, reps: r}; }
+  return null;
+}
+// prescription of the same exercise on an earlier program day (to know whether the scheme changed)
+function pgRxOn(date, ex) {
+  const d = pgDay(date);
+  if (!d || !d.s) return null;
+  for (const b of d.s.blocks) for (const it of b.items) if (it.ex === ex) return it.rx;
+  return null;
+}
+const PG_DP_GAP = 4;
+// Progression hint for a logged exercise: {kg, reps, why, step} or null
+function pgDouble(it, date, sg) {
+  if (!it.ex || !it.log || !db.enroll) return null;
+  const ex = exById(it.ex);
+  if (ex.time || ex.sec) return null;
+  const T = pgTargets(it.rx);
+  if (!T) return null;
+  const day = pgDay(date);
+  if (!day) return null;
+  const p = day.p, deload = (p.deloadWeeks || []).includes(day.w + 1);
+  let last = null;
+  for (const l of db.lifts) if (l.ex === it.ex && l.date < date && l.date >= db.enroll.start && l.sets.length && (!last || l.date > last.date)) last = l;
+  if (!last) return null;
+  const lastRx = pgRxOn(last.date, it.ex);
+  if (lastRx != null && lastRx !== it.rx) return null;          // new scheme → plan decides (off-plan days count as same)
+  const sets = last.sets.slice(-T.n), lastKg = Math.max(...sets.map(s => s.kg || 0)), minReps = Math.min(...sets.map(s => s.reps || 0));
+  const hit = sets.length >= T.n && sets.every((s, i) => (s.reps || 0) >= T.reps[i]) && (!last.plan || lastKg >= last.plan.kg - 0.01);
+  const lastTxt = `last ${fmtD(last.date)}: ${sets.map(s => (s.kg ? fmt(s.kg, 1) + '×' : '') + s.reps).join(', ')}`;
+  if (deload) return null;
+  if (diffDays(last.date, date) < PG_DP_GAP) return {kg: lastKg, why: `same as ${lastTxt} (next step after ${PG_DP_GAP} days)`};
+  // bodyweight (no added kg): +1 rep per set up to the top of the range
+  if (!(lastKg > 0)) {
+    if (!ex.bw && !(sg && sg.kgTop === 0)) return null;
+    const top = T.hi || T.reps[0];
+    if (!hit && T.lo && minReps >= T.lo) return {kg: 0, reps: Math.min(top, minReps + 1), why: `+1 rep — ${lastTxt}`};
+    if (!hit) return {kg: 0, why: `same — finish all reps first (${lastTxt})`};
+    return {kg: 0, why: `all reps done — add load or a harder variant (${lastTxt})`};
+  }
+  if (!hit) {
+    if (T.lo && minReps >= T.lo && minReps < T.hi) return {kg: lastKg, reps: minReps + 1, why: `+1 rep — ${lastTxt}`};
+    return {kg: lastKg, why: `same weight — finish all reps first (${lastTxt})`};
+  }
+  // one step, never more than 10 % of the weight (S20)
+  const L = it.load || {}, db1 = L.hand || L.one || /dumbbell|kettlebell/i.test(ex.name);
+  const std = db1 ? 2 : 2.5, cap10 = lastKg * 0.1;
+  const step = std <= cap10 ? std : Math.floor(cap10);
+  if (step < 1) return {kg: lastKg, reps: (T.hi || T.reps[0]) + 1, why: `+1 rep — weight too light for a 10 % step (${lastTxt})`};
+  let kg = lastKg + step;
+  if (sg && !sg.miss && sg.kgTop > 0) {
+    if (sg.kgTop >= kg) return null;                              // the plan is already heavier
+    if (sg.main) kg = Math.min(kg, Math.max(lastKg, Math.floor(sg.kgTop * 1.05 / 2.5) * 2.5)); // ≤ 5 % above the 1RM-based weight
+    if (kg <= lastKg) return {kg: lastKg, why: `same weight — at the limit of your 1RM (${lastTxt})`};
+  }
+  return {kg, reps: T.lo ? T.lo : null, step: kg - lastKg, why: `+${fmt(kg - lastKg, 1)} kg — all reps ${T.lo ? 'at the top of the range ' : ''}last time (${lastTxt})`};
+}
+
+// what the card shows: with a plan weight, only steps or rep goals; without one, every hint
+function pgShownDouble(it, date, sg) {
+  const dp = pgDouble(it, date, sg);
+  if (!dp) return null;
+  if (sg && !sg.miss && !dp.step && !dp.reps) return null;
+  return dp;
+}
+/* ---------- pace targets (2c, S21) ---------- */
+const PG_ZONES = {easy: [1.20, 1.30], long: [1.20, 1.30], tempo: [1.06, 1.10], short: [0.96, 0.98], mid: [0.99, 1.02], hyrox: [1.08, 1.15]};
+const riegel5 = (sec, km) => sec * Math.pow(5 / km, 1.06);
+const isRunAct = a => a.kind === 'c' && /\b(run|jog|running|lauf)/i.test(a.name);
+// 5 km reference pace (s/km) on a date: latest time trial, improved by faster logged runs (≥ 3 km, last 60 days)
+function pgPaceRef(date) {
+  if (!db.enroll) return null;
+  const tests = [];
+  for (const [d, t] of Object.entries(db.enroll.tests || {})) {
+    if (d > date) continue;
+    if (inRange(t.t_run5k, 720, 3600)) tests.push({d, s: t.t_run5k, src: `5 km ${fmtDur(t.t_run5k)}`});
+    if (inRange(t.t_run10k, 1500, 7200)) tests.push({d, s: riegel5(t.t_run10k, 10), src: `10 km ${fmtDur(t.t_run10k)}`});
+  }
+  tests.sort((a, b) => a.d < b.d ? -1 : 1);
+  let ref = null;
+  const cap = (n, old) => n.s < old.s * 0.97 ? {...n, s: old.s * 0.97, capped: true} : n;   // at most 3 % faster per new result
+  for (const t of tests) ref = ref ? cap(t, ref) : t;
+  const from = addDays(date, -60);
+  let best = null;
+  for (const c of db.cardio) {
+    if (c.date > date || c.date < from || (ref && c.date <= ref.d) || !(c.dist >= 3) || !(c.min > 0) || !isRunAct(exById(c.act))) continue;
+    const pace = c.min * 60 / c.dist;
+    if (pace < 150 || pace > 720) continue;
+    const s = riegel5(c.min * 60, c.dist);
+    if (!best || s < best.s) best = {d: c.date, s, src: `run ${fmt(c.dist, 1)} km ${fmtDur(Math.round(c.min * 60))}`};
+  }
+  if (best && (!ref || best.s < ref.s)) ref = ref ? cap(best, ref) : best;
+  return ref && {pace: ref.s / 5, src: ref.src + (ref.capped ? ', max. 3 % faster per result' : ''), d: ref.d};
+}
+// which zone a run item belongs to (generated templates; works for older programs too)
+function pgRunKind(it) {
+  if (it.ex || it.test) return null;
+  const l = it.label;
+  if (/bike|velo|row|rudern|ski/i.test(l)) return null;
+  if (/^(intervals?|intervalle)\b/i.test(l)) {
+    const m = it.rx.match(/×\s?(\d+(?:[.,]\d+)?)\s?(m|km)\b/);
+    if (!m) return null;
+    const meters = parseFloat(m[1].replace(',', '.')) * (m[2] === 'km' ? 1000 : 1);
+    return meters <= 600 ? 'short' : 'mid';
+  }
+  if (/^(tempo run|tempolauf)/i.test(l)) return 'tempo';
+  if (/^(long|langer)/i.test(l)) return 'long';
+  if (/^(easy run|lockerer lauf)/i.test(l)) return 'easy';
+  return null;
+}
+const fmtPaceS = s => { const r = Math.round(s); return `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; };
+function pgPaceText(kind, date) {
+  const R = kind && pgPaceRef(date);
+  if (!R) return null;
+  let [a, b] = PG_ZONES[kind];
+  if (kind === 'easy' || kind === 'long') a = Math.max(a, 1.15);                  // easy never faster than 5 km pace × 1.15
+  return `Target ${fmtPaceS(R.pace * a)}–${fmtPaceS(R.pace * b)} /km (from ${R.src}, ${fmtD(R.d)}) · or by feel`;
+}
+
 // After a logged set on a planned exercise: adjust like the prop plan (S2: +5 % at most per entry)
 function pgAfterSet(l, set) {
-  if (!db.enroll || !l.plan || !(set.reps > 0)) return null;
+  if (!db.enroll || !l.plan || l.plan.dp || !(set.reps > 0)) return null;   // dp: progression-only plan, no 1RM link
   const P = l.plan, planned = e1rm(P.kg + (P.bw || 0), P.reps || 1), actual = e1rm(set.kg + (P.bw || 0), set.reps);
   if (!(planned > 0)) return null;
   let ratio = Math.min(1.5, Math.max(.5, actual / planned));
@@ -416,8 +542,10 @@ function pgItemHtml(it, date, i, sess) {
     return `<div class="list-row" style="gap:10px"><span class="grow small">${esc(it.label)}</span>
       <input style="width:96px;min-height:36px;padding:6px 8px;text-align:right" data-pgtest="${i}" data-sess="${esc(sess)}" type="text" inputmode="${timed ? 'text' : 'decimal'}" placeholder="${ph}" value="${esc(shown)}" aria-label="${esc(it.label)}"></div>`;
   }
-  const sg = pgSuggest(it, date);
-  return `<div class="list-row" style="align-items:flex-start;gap:10px"><span class="grow small">${esc(it.label)}${sg && !sg.miss ? `<span class="tiny" style="display:block;color:var(--accent)">${esc(sg.text)}</span>` : sg && sg.miss ? `<span class="tiny muted" style="display:block">${esc(sg.miss)}</span>` : ''}</span>
+  const sg = pgSuggest(it, date), dp = pgShownDouble(it, date, sg), pace = pgPaceText(pgRunKind(it), date);
+  const line = (t, c) => `<span class="tiny${c ? '' : ' muted'}" style="display:block${c ? ';color:var(--accent)' : ''}">${esc(t)}</span>`;
+  const dpTxt = dp && (dp.kg > 0 ? `${fmt(dp.kg, 1)} kg${dp.reps ? ' × ' + dp.reps : ''} · ` : dp.reps ? `${dp.reps} reps · ` : '') + dp.why;
+  return `<div class="list-row" style="align-items:flex-start;gap:10px"><span class="grow small">${esc(it.label)}${sg && !sg.miss && !(dp && dp.step) ? line(sg.text, 1) : sg && sg.miss && !dp ? line(sg.miss) : ''}${dp ? line(dpTxt, dp.step || dp.reps) : ''}${pace ? line(pace, 1) : ''}</span>
     <span class="small num muted" style="text-align:right;max-width:45%">${esc(it.rx)}</span></div>`;
 }
 const pgTestKey = t => t.m === 'rm' ? `${t.max}${t.reps}rm` : t.m === 'time' ? 't_' + t.id : t.m;
@@ -426,7 +554,7 @@ const parseTime = raw => /^\d+([:.]\d{1,2}){1,2}$/.test(raw) ? raw.split(/[:.]/)
 function pgSessionHtml(day, date) {
   const s = day.s, sid = day.sid;
   return s.blocks.map((b, bi) => `<div style="margin-top:8px"><div class="tiny muted" style="text-transform:uppercase;letter-spacing:.06em;font-weight:700">${esc(b.h)}</div>
-    ${b.items.map((it, ii) => pgItemHtml(it, date, bi + ':' + ii, sid)).join('')}${b.p ? `<div class="tiny muted" style="margin-top:4px">${esc(b.p)}</div>` : ''}</div>`).join('');
+    ${b.items.map((it, ii) => pgItemHtml(it, date, bi + ':' + ii, sid)).join('')}${b.p ? `<div class="tiny muted" style="margin-top:4px">${esc(b.p)}</div>` : ''}${b.p && /400 m (run|Lauf)/i.test(b.p) && pgPaceText('hyrox', date) ? `<div class="tiny" style="color:var(--accent)">Runs: ${esc(pgPaceText('hyrox', date))}</div>` : ''}</div>`).join('');
 }
 // "Today" card on the Log tab
 function viewPgToday() {
@@ -586,8 +714,9 @@ const PG_ACT = {
     const day = pgDay(S.date);
     let n = 0;
     for (const b of day.s.blocks) for (const it of b.items) if (it.log) {
-      const l = addExercise(it.ex), sg = pgSuggest(it, S.date);
-      if (sg && !sg.miss) l.plan = {kg: sg.kgTop, reps: sg.top.reps || 1, main: sg.main, key: sg.key, bw: it.load && it.load.bwPlus != null ? bodyKgOn(S.date) : 0};
+      const l = addExercise(it.ex), sg = pgSuggest(it, S.date), dp = pgShownDouble(it, S.date, sg), T = pgTargets(it.rx);
+      if (sg && !sg.miss) l.plan = {kg: dp && dp.step ? dp.kg : sg.kgTop, reps: dp && dp.reps || sg.top.reps || 1, main: sg.main, key: sg.key, bw: it.load && it.load.bwPlus != null ? bodyKgOn(S.date) : 0};
+      else if (dp && (dp.kg > 0 || dp.reps)) l.plan = {kg: dp.kg, reps: dp.reps || (T ? T.reps[T.reps.length - 1] : 1), main: false, key: itemKey(it), bw: 0, dp: true};
       n++;
     }
     save(); render(); toast(`${n} exercise${n === 1 ? '' : 's'} added with suggested weights`);

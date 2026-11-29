@@ -165,3 +165,65 @@ tests per template × duration × days/week through the validator, publish.
 
 ## 9. Open questions
 None blocking. Assumptions B5–B9 are proposals — please confirm or change them.
+
+## 10. Add-on 2c: progression within a phase (before 2b)
+
+Status: **Approved and built on 2026-11-29**, not yet published.
+
+**As built — differences:** in a range like "3×12–15" the weight goes up only when every set reaches the top of the
+range, then reps restart at the bottom (classic double progression); below that, +1 rep is suggested. If 10 % of the
+weight is less than 1 kg (e.g. 6 kg dumbbells), it suggests +1 rep instead of more weight. A step only applies when
+the last session had the same prescription (a set logged on a non-plan day counts as the same). Dumbbells are
+recognised by the plan's per-hand/one-dumbbell loads or "dumbbell/kettlebell" in the name; other exercises step
+2.5 kg. A pace target that was held back by the 3 % rule says so. With a plan weight, the card only shows steps and
+rep goals; missed reps keep the plan weight.
+
+Goal: every exercise and every run gets a steady push, not only the main lifts at phase changes and tests.
+Both parts only change **suggestions** in the engine (F2); the program file, its format and the validator stay as
+they are, and no new data is stored (everything is derived from logged sets, runs and test results).
+
+```mermaid
+flowchart TD
+    open([Today: planned item]) --> kind{"Item type"}
+    kind -- "weight exercise" --> last{"Same item logged before,<br>at least 4 days ago?"}
+    last -- no --> base["Normal suggestion<br>(phase scheme, 1RM, adjustments)"]
+    last -- yes --> hit{"All planned sets at target reps<br>with at least the suggested kg?"}
+    hit -- no --> base
+    hit -- yes --> wk{"Deload, test or taper week?"}
+    wk -- yes --> base
+    wk -- no --> step["Last kg + one step<br>capped at 10 % and the 1RM limit"] --> show
+    base --> show["Show: kg × reps + reason"]
+    kind -- "bodyweight / no kg" --> rep["All reps hit last time: +1 rep per set<br>up to top of range, then 'add load or harder variant'"] --> show
+    kind -- "run" --> pace{"5 or 10 km time known?<br>(test, or best logged run ≥ 3 km in 60 days)"}
+    pace -- no --> feel["Show by feel (as today)"]
+    pace -- yes --> zones["Target pace per run type from 5 km equivalent"] --> show
+```
+
+**A. Double progression (weights)**
+- Looks at the last logged session of the same planned item (same exercise and item key in `db.lifts`, with `plan`).
+- If every planned set reached the target reps with at least the suggested weight, the next suggestion is the last
+  weight **+ one step**: 2.5 kg barbell/machine, 2 kg per dumbbell. Missed reps keep the weight; the existing
+  "10 % weaker → lower" rule still applies.
+- **Limits (S20):** at most one step per exercise per 4 days; a step never adds more than 10 % (for light weights the
+  step is rounded down, minimum 1 kg); no steps in deload, test or taper weeks; main lifts never go more than 5 %
+  above what their 1RM gives for that rep count. The 1RM itself still changes only through tests or a clearly stronger
+  set (+5 % cap), so a new phase starts from the plan again.
+- Bodyweight and swapped exercises without kg: **+1 rep per set** after a fully completed session, up to the top of
+  the planned range (e.g. "3×8–12"); then the hint "add load or a harder variant".
+- The card says why: "+2.5 kg — all reps last time" or "same weight — finish all reps first".
+
+**B. Pace targets (running, HYROX runs)**
+- Source: latest 5 km or 10 km time-trial result; if none yet, the best logged run of at least 3 km in the last 60
+  days (distance and duration from the cardio log). A 10 km time is converted to a 5 km equivalent (Riegel,
+  exponent 1.06).
+- Targets from the 5 km pace P: easy and long runs P × 1.20–1.30, tempo P × 1.06–1.10, intervals of 400–600 m
+  P × 0.96–0.98, intervals of 800 m–1.2 km P × 0.99–1.02, HYROX runs between stations P × 1.08–1.15.
+- Shown on the run item as "Target 5:10–5:35 /km (from 5 km 24:30, 12 Nov)". They update when a new test or a faster
+  qualifying run is logged; "by feel" stays as an alternative.
+- **Limits (S21):** only plausible inputs are used (5 km 12–60 min, 10 km 25–120 min, logged pace 2:30–12:00 /km);
+  a new source can make targets at most 3 % faster than the previous one, so one bad GPS/treadmill entry cannot jump
+  the paces; easy pace is never faster than P × 1.15.
+
+**Tests:** unit checks of both rules (full sets, missed set, deload week, light dumbbells, 10 % cap, 1RM limit,
+bodyweight range, 10k → 5k conversion, implausible inputs) plus the existing 4,725-combination generator check.
+Publish after the code review, then continue with 2b.
