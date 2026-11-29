@@ -91,7 +91,7 @@ const LIB_MAP = Object.fromEntries(LIB.map(e => [e.id, e]));
 /* ---------- storage ---------- */
 // days[date] = {kg, bf, sleep, eat}: body weight, body fat %, hours slept the night before, kcal eaten
 const STORE = 'fittrack.v1';
-const blank = () => ({v: 2, settings: {defaultKg: 75, lastBackup: null, sex: '', birthYear: null, heightCm: null, activity: 1.2}, goals: {}, days: {}, cardio: [], lifts: [], custom: [], templates: []});
+const blank = () => ({v: 2, settings: {defaultKg: 75, lastBackup: null, sex: '', birthYear: null, heightCm: null, activity: 1.2}, goals: {}, days: {}, cardio: [], lifts: [], custom: [], templates: [], programs: [], enroll: null});
 // Everything read from storage or a backup file passes through normalize(): unknown fields are dropped,
 // ids and dates must match strict patterns and numbers must be in range, so a crafted file can't inject markup.
 const RE_DATE = /^\d{4}-\d\d-\d\d$/, RE_ID = /^[a-z0-9-]{1,64}$/i, RE_EX = /^[sc]-[a-z0-9-]{1,80}$/;
@@ -103,7 +103,7 @@ const optNum = (v, lo, hi) => inRange(v, lo, hi) ? v : undefined;
 const str = (v, max = 80) => typeof v === 'string' ? v.slice(0, max) : '';
 const list = (a, f, max = 100000) => Array.isArray(a) ? a.slice(0, max).map(x => x && typeof x === 'object' || typeof x === 'string' ? f(x) : null).filter(Boolean) : [];
 const SHARE_KEYS = ['lift', 'kg', 'bf', 'out', 'in'];   // what may be shared with the team; all off by default
-const DAY_LIMITS = {kg: [20, 400], bf: [2, 70], sleep: [0, 24], eat: [0, 15000]};
+const DAY_LIMITS = {kg: [20, 400], bf: [2, 70], sleep: [0, 24], eat: [0, 15000], prot: [0, 600]};
 const GOAL_LIMITS = {kg: [20, 400], kgStart: [20, 400], bf: [2, 70], bfStart: [2, 70], sleep: [3, 14], eat: [500, 10000], volume: [1, 1e7], cardio: [1, 1e5]};
 function normalize(d) {
   const b = blank(), days = {}, goals = {};
@@ -138,12 +138,20 @@ function normalize(d) {
       id: c.id, date: c.date, act: c.act, min: c.min, kcal: c.kcal, met: optNum(c.met, 0.5, 25) ?? 5, auto: c.auto !== false,
       ...(inRange(c.dist, 0.01, 1000) ? {dist: c.dist} : {}), ...(inRange(c.hr, 30, 250) ? {hr: c.hr} : {})}),
     lifts: list(d.lifts, l => isId(l.id) && isDate(l.date) && isEx(l.ex) && {
-      id: l.id, date: l.date, ex: l.ex, sets: list(l.sets, x => inRange(x.kg, 0, 2000) && inRange(x.reps, 0, 100000) && {kg: x.kg, reps: x.reps}, 200)}),
+      id: l.id, date: l.date, ex: l.ex, sets: list(l.sets, x => inRange(x.kg, 0, 2000) && inRange(x.reps, 0, 100000) && {kg: x.kg, reps: x.reps}, 200),
+      ...(l.plan && inRange(l.plan.kg, 0, 2000) && inRange(l.plan.reps, 1, 100) && (RE_ITEMKEY.test(l.plan.key) || l.plan.key === undefined)
+        ? {plan: {kg: l.plan.kg, reps: l.plan.reps, main: l.plan.main === true, key: l.plan.key, bw: inRange(l.plan.bw, 0, 400) ? l.plan.bw : 0}} : {})}),
     custom: list(d.custom, e => isEx(e.id) && (e.kind === 's' || e.kind === 'c') && e.id[0] === e.kind && str(e.name) && {
       id: e.id, kind: e.kind, name: str(e.name), group: str(e.group, 40) || 'Other', custom: true,
       ...(e.kind === 's' ? {bw: e.bw === true} : {met: optNum(e.met, 0.5, 25) ?? 5}), ...(e.hidden === true ? {hidden: true} : {})}, 1000),
     templates: list(d.templates, t => isId(t.id) && str(t.name) && {id: t.id, name: str(t.name), ex: list(t.ex, x => isEx(x) && x, 100)}, 500),
+    ...normalizePrograms(d),
   };
+}
+// Stored programs pass the same validator as imported files (S1, S2); an invalid one is dropped
+function normalizePrograms(d) {
+  const programs = Array.isArray(d.programs) ? d.programs.slice(0, 20).map(p => sanitizeProgram(p).program).filter(Boolean) : [];
+  return {programs, enroll: sanitizeEnroll(d.enroll, programs)};
 }
 
 /* ---------- encryption (optional app lock and backup passwords) ---------- */
@@ -353,7 +361,7 @@ function goalsHtml(date, detail) {
 
 /* ---------- UI state ---------- */
 const S = {tab: 'log', date: today(), range: '3m', statsEx: null, metric: 'max', cardioAct: null, cardioMetric: 'min', libTab: 's', libQ: '',
-  rkCat: 'ex', rkEx: null, rkMode: '1rm', rkEat: 'adh', rkPeriod: 'tw', joinCode: ''};
+  rkCat: 'ex', rkEx: null, rkMode: '1rm', rkEat: 'adh', rkPeriod: 'tw', joinCode: '', pgWeek: null, pgLift: null};
 
 /* ---------- toast & sheet ---------- */
 let toastT;
@@ -431,6 +439,7 @@ const DAILY = {
   bf: {label: 'Body fat (%)', step: 0.1, base: () => 20, min: 2, max: 70, show: v => fmt(v, 1) + ' %'},
   sleep: {label: 'Sleep last night (h)', step: 0.25, base: () => 7.5, min: 0, max: 24, show: fmtSleep},
   eat: {label: 'Calories eaten', step: 50, base: () => db.goals.eat || 2000, min: 0, max: 15000, show: v => fmt(v) + ' kcal'},
+  prot: {label: 'Protein eaten (g)', step: 10, base: () => 150, min: 0, max: 600, show: v => fmt(v) + ' g'},
 };
 function dailyField(f) {
   const c = DAILY[f], v = valOf(f, S.date), pk = lastKey(f, S.date, false), pv = pk ? db.days[pk][f] : null;
@@ -462,10 +471,12 @@ function viewLog() {
   const goals = goalsHtml(d, false);
   if (goals) h += `<div class="sec-title"><h2>Goals</h2><span class="tiny muted">week of ${fmtD(weekStart(d))}</span></div><div class="card" style="padding:6px 14px">${goals}</div>`;
 
+  if (db.enroll) h += viewPgToday();
+
   // body & recovery
-  const any = ['kg', 'bf', 'sleep', 'eat'].some(f => valOf(f, d) != null);
+  const any = ['kg', 'bf', 'sleep', 'eat', 'prot'].some(f => valOf(f, d) != null);
   h += `<div class="sec-title"><h2><span class="dot" style="background:var(--weight)"></span>Body, sleep & food</h2>${any ? '<span class="tiny muted">saved ✓</span>' : ''}</div>
-    <div class="card"><div class="grid2">${dailyField('kg')}${dailyField('bf')}${dailyField('sleep')}${dailyField('eat')}</div>
+    <div class="card"><div class="grid2">${dailyField('kg')}${dailyField('bf')}${dailyField('sleep')}${dailyField('eat')}${dailyField('prot')}</div>
     <button class="btn ${any ? '' : 'primary'} block" style="margin-top:12px" data-act="save-daily">${any ? 'Update' : 'Save'}</button>
     <div class="tiny muted" style="margin-top:8px;text-align:center">Fill in only what you measured. Empty fields are not saved.</div></div>`;
 
@@ -503,8 +514,8 @@ function maxKgBefore(exId, entryId, upToIdx) {
 function exCard(l) {
   const ex = exById(l.ex);
   const last = lastSession(l.ex, l.date);
-  const sub = last ? `Last ${fmtD(last.date)}: ${last.sets.map(s => setLabel(ex, s).replace(' kg', '')).join(', ')}` : ex.group;
-  const ref = l.sets[l.sets.length - 1] || (last && last.sets[0]) || {kg: ex.bw ? 0 : '', reps: ''};
+  const sub = (l.plan ? `Plan: ${fmt(l.plan.kg, 1)} kg × ${l.plan.reps} · ` : '') + (last ? `Last ${fmtD(last.date)}: ${last.sets.map(s => setLabel(ex, s).replace(' kg', '')).join(', ')}` : ex.group);
+  const ref = l.sets[l.sets.length - 1] || (l.plan && {kg: l.plan.kg, reps: l.plan.reps}) || (last && last.sets[0]) || {kg: ex.bw ? 0 : '', reps: ''};
   const chips = l.sets.map((s, i) => {
     const pr = (ex.time ? s.reps < bestTimeBefore(l.ex, l.id, i) && bestTimeBefore(l.ex, l.id, i) < Infinity
       : s.kg > 0 && s.kg > maxKgBefore(l.ex, l.id, i) && (last || i > 0)) ? ' pr' : '';
@@ -634,7 +645,8 @@ function templateEditor(tpl) {
 
 /* ---------- LIBRARY ---------- */
 function viewLib() {
-  let h = `<div class="seg">${[['s', 'Strength'], ['c', 'Cardio'], ['t', 'Templates']].map(([k, l]) => `<button class="${S.libTab === k ? 'on' : ''}" data-act="lib-tab" data-k="${k}">${l}</button>`).join('')}</div>`;
+  let h = `<div class="seg">${[['s', 'Strength'], ['c', 'Cardio'], ['t', 'Templates'], ['p', 'Programs']].map(([k, l]) => `<button class="${S.libTab === k ? 'on' : ''}" data-act="lib-tab" data-k="${k}">${l}</button>`).join('')}</div>`;
+  if (S.libTab === 'p') return h + viewPrograms();
   if (S.libTab === 't') {
     h += `<button class="btn primary block" data-act="tpl-new" style="margin-bottom:12px">+ New template</button>`;
     if (!db.templates.length) h += `<div class="empty">Templates are saved routines (e.g. “Push day”). Load one on the Log screen to add all its exercises at once.</div>`;
@@ -832,6 +844,7 @@ function viewStats() {
   h += secTitle('Goals', '', `<button class="btn sm" data-act="edit-goals">Edit</button>`);
   h += goals ? `<div class="card" style="padding:6px 14px">${goals}</div>` : `<div class="card"><div class="empty">No goals yet. Set targets for weight, body fat, sleep, calories, cardio and lifting volume.</div><button class="btn primary block" data-act="edit-goals">Set goals</button></div>`;
 
+  h += viewPgProgress();
   h += statsBody('kg', ctx) + statsBody('bf', ctx) + statsSleep(ctx) + statsEnergy(ctx) + statsCardio(ctx) + statsLifting(ctx);
   h += secTitle('Exercise progress', '', '', 'strength') + exerciseProgress(inR);
   h += secTitle('Consistency') + `<div class="card">${heatmap()}</div>`;
@@ -1500,7 +1513,10 @@ const ACT = {
     const k = kg > 0 ? Math.round(kg * 100) / 100 : 0;
     const prev = maxKgBefore(l.ex, l.id, l.sets.length), hadHistory = db.lifts.some(x => x.ex === l.ex && x.id !== l.id && x.sets.length) || l.sets.length;
     const prevTime = bestTimeBefore(l.ex, l.id, l.sets.length);
-    l.sets.push({kg: k, reps: Math.round(reps)}); save(); render();
+    l.sets.push({kg: k, reps: Math.round(reps)});
+    const adjusted = pgAfterSet(l, l.sets[l.sets.length - 1]);
+    save(); render();
+    if (adjusted) return toast(adjusted, true);
     if (ex.time) return toast(Math.round(reps) < prevTime && prevTime < Infinity ? `New best time: ${fmtDur(reps)}!` : `${fmtDur(reps)} logged`, Math.round(reps) < prevTime && prevTime < Infinity);
     if (k > 0 && k > prev && hadHistory) toast(`New personal record: ${fmt(k, 2)} kg!`, true); else toast(`Set ${l.sets.length} added`);
   },
@@ -1628,9 +1644,26 @@ const ACT = {
     db = blank(); save(); render(); toast('All data deleted');
   },
 };
+Object.assign(ACT, PG_ACT);
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-act]');
   if (t && ACT[t.dataset.act]) ACT[t.dataset.act](t, e);
+});
+// program test results on the Today card, and the water field of the nutrition plan
+document.addEventListener('change', e => { if (e.target.dataset && e.target.dataset.pgtest) pgTestChange(e.target); });
+let waterTimer;
+document.addEventListener('input', e => {
+  if (e.target.id !== 'pg-water') return;
+  clearTimeout(waterTimer);
+  waterTimer = setTimeout(() => { const v = num(e.target.value); pgFoodSet(S.date, f => { if (v > 0 && v <= 15) f.wa = v; else delete f.wa; }); }, 700);
+});
+$('#programFile').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  if (f.size > PG_MAX_BYTES) return toast('That file is too large for a program (max 500 KB)');
+  let d;
+  try { d = JSON.parse(await f.text()); } catch (err) { return toast('That file is not a FitTrack program (JSON)'); }
+  pgImport(d);
 });
 // Enter in the weight/reps boxes adds the set
 document.addEventListener('keydown', e => {
