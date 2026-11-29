@@ -1,7 +1,7 @@
 // Offline cache. Network first, so a fixed version reaches the phone on the next open;
 // the cached copy is used when offline or when the network takes longer than 3 s.
-const CACHE = 'fittrack-v6';
-const ASSETS = ['./', './index.html', './app.js', './programs.js', './config.js', './manifest.webmanifest',
+const CACHE = 'fittrack-v7';
+const ASSETS = ['./', './index.html', './app.js', './programs.js', './templates.js', './config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

@@ -7,7 +7,7 @@
 const PG_CATS = ['upper', 'lower', 'strength', 'cond', 'team', 'recovery', 'test', 'rest'];
 const PG_CAT_COLOR = {upper: 'var(--lift)', lower: 'var(--weight)', strength: 'var(--accent)', cond: 'var(--cardio)',
   team: 'var(--gold)', recovery: 'var(--sleep)', test: 'var(--food)', rest: 'var(--faint)'};
-const PG_TESTS = ['bw', 'sprint10', 'bronco', 'rm'];
+const PG_TESTS = ['bw', 'sprint10', 'bronco', 'rm', 'time'];
 const PG_UNITS = ['g', 'ml', 'Stk', 'EL', 'Scheibe', 'pc', 'tbsp', 'slice'];
 const PG_MAX_BYTES = 500000;
 const RE_PKEY = /^[A-Za-z0-9_-]{1,24}$/;
@@ -113,6 +113,7 @@ function sanitizeItem(it, err) {
   if (o.load && pcts.some(x => x > 110)) err(`"${o.label}": more than 110 % of 1RM is not allowed`);
   if (it.test && typeof it.test === 'object' && PG_TESTS.includes(it.test.m)) {
     o.test = {m: it.test.m};
+    if (it.test.m === 'time') o.test.id = typeof it.test.id === 'string' && /^[a-z0-9]{2,12}$/.test(it.test.id) ? it.test.id : err('Time test id is invalid');
     if (it.test.m === 'rm') { o.test.max = /^[A-Z]{2,4}$/.test(it.test.max) ? it.test.max : err('Test max is invalid');
       o.test.reps = [1, 3].includes(it.test.reps) ? it.test.reps : err('Max test must be 1 or 3 reps'); }
   }
@@ -169,7 +170,8 @@ function sanitizeEnroll(e, programs) {
     kcalAdj: inRange(e.kcalAdj, -600, 600) ? e.kcalAdj : 0,
     done: byDate(e.done, v => v === 1 ? 1 : null),
     mob: byDate(e.mob, v => Array.isArray(v) ? v.filter(i => Number.isInteger(i) && i >= 0 && i < 30) : null),
-    tests: byDate(e.tests, v => { const o = nums(v, 0, 10000); return Object.keys(o).length ? o : null; }),
+    tests: byDate(e.tests, v => { const o = nums(v, 0, 40000); return Object.keys(o).length ? o : null; }),
+    answers: sanitizeAnswers(e.answers),
     food: byDate(e.food, v => v && typeof v === 'object' ? {
       m: Array.isArray(v.m) ? v.m.filter(s => RE_PKEY.test(s)).slice(0, 12) : [],
       x: nums(v.x, 0, 2000), al: inRange(v.al, 0, 30) ? v.al : undefined,
@@ -408,16 +410,19 @@ function pgItemHtml(it, date, i, sess) {
   if (it.test) {
     const t = (db.enroll.tests[date] || {})[pgTestKey(it.test)];
     const val = it.test.m === 'bw' ? valOf('kg', date) : t;
-    const shown = val == null ? '' : it.test.m === 'bronco' ? fmtDur(val) : fmt(val, 2);
-    const ph = it.test.m === 'bronco' ? 'm:ss' : it.test.m === 'sprint10' ? 's' : 'kg';
+    const timed = it.test.m === 'bronco' || it.test.m === 'time';
+    const shown = val == null ? '' : timed ? fmtDur(val) : fmt(val, 2);
+    const ph = timed ? (it.test.m === 'time' ? 'h:mm:ss' : 'm:ss') : it.test.m === 'sprint10' ? 's' : 'kg';
     return `<div class="list-row" style="gap:10px"><span class="grow small">${esc(it.label)}</span>
-      <input style="width:96px;min-height:36px;padding:6px 8px;text-align:right" data-pgtest="${i}" data-sess="${esc(sess)}" type="text" inputmode="${it.test.m === 'bronco' ? 'text' : 'decimal'}" placeholder="${ph}" value="${esc(shown)}" aria-label="${esc(it.label)}"></div>`;
+      <input style="width:96px;min-height:36px;padding:6px 8px;text-align:right" data-pgtest="${i}" data-sess="${esc(sess)}" type="text" inputmode="${timed ? 'text' : 'decimal'}" placeholder="${ph}" value="${esc(shown)}" aria-label="${esc(it.label)}"></div>`;
   }
   const sg = pgSuggest(it, date);
   return `<div class="list-row" style="align-items:flex-start;gap:10px"><span class="grow small">${esc(it.label)}${sg && !sg.miss ? `<span class="tiny" style="display:block;color:var(--accent)">${esc(sg.text)}</span>` : sg && sg.miss ? `<span class="tiny muted" style="display:block">${esc(sg.miss)}</span>` : ''}</span>
     <span class="small num muted" style="text-align:right;max-width:45%">${esc(it.rx)}</span></div>`;
 }
-const pgTestKey = t => t.m === 'rm' ? `${t.max}${t.reps}rm` : t.m;
+const pgTestKey = t => t.m === 'rm' ? `${t.max}${t.reps}rm` : t.m === 'time' ? 't_' + t.id : t.m;
+// "m:ss", "h:mm:ss" or plain seconds → seconds
+const parseTime = raw => /^\d+([:.]\d{1,2}){1,2}$/.test(raw) ? raw.split(/[:.]/).reduce((a, x) => a * 60 + +x, 0) : num(raw);
 function pgSessionHtml(day, date) {
   const s = day.s, sid = day.sid;
   return s.blocks.map((b, bi) => `<div style="margin-top:8px"><div class="tiny muted" style="text-transform:uppercase;letter-spacing:.06em;font-weight:700">${esc(b.h)}</div>
@@ -506,6 +511,9 @@ function viewPrograms() {
           <span class="grow"><span class="small" style="font-weight:600;display:block">${fmtD(date, {weekday: 'short'})} ${fmtD(date)}${date === today() ? ' · today' : ''}</span><span class="tiny muted">${esc(day && day.pre ? 'Before start' : s ? s.title : 'Rest')}</span></span>
           ${db.enroll.done[date] ? '<span style="color:var(--good)">✓</span>' : ''}</button>`; }).join('')}</div>`;
   }
+  h += `<div class="sec-title"><h2>Recommended programs</h2></div>`;
+  if (!window.FT_TPL) { loadTemplates().then(render, () => {}); h += `<div class="card"><div class="empty">Loading…</div></div>`; }
+  else for (const [id, t] of Object.entries(FT_TPL.T)) h += `<button class="card list-row" style="display:block;padding:14px" data-act="pg-quiz" data-id="${esc(id)}"><div class="t">${esc(t.name[uiLang()])}</div><div class="s">${esc(t.desc[uiLang()])}</div></button>`;
   h += `<div class="sec-title"><h2>Programs on this phone</h2><button class="btn sm" data-act="pg-import">Import file</button></div>`;
   if (!db.programs.length) h += `<div class="card"><div class="empty">No programs yet. Import a FitTrack program file (.json) — e.g. one a teammate shared with you. Recommended templates and a questionnaire follow in the next update.</div></div>`;
   for (const q of db.programs) h += `<button class="card list-row" style="display:block;padding:14px" data-act="pg-info" data-id="${esc(q.id)}"><div class="t">${esc(q.name)}${db.enroll && db.enroll.pid === q.id ? '<span class="badge" style="color:var(--good)">active</span>' : ''}</div><div class="s">${q.weeks} weeks${q.nutrition ? ' · with nutrition plan' : ''}${q.author ? ' · ' + esc(q.author) : ''}</div></button>`;
@@ -536,7 +544,13 @@ function viewPgProgress() {
     h += `<div class="card"><div class="chips" style="margin-bottom:8px">${keys.map(k => `<button class="chip ${k.key === S.pgLift ? 'on' : ''}" data-act="pg-lift" data-k="${k.key}">${esc(k.label)}</button>`).join('')}</div>
       ${lineChart(pts, 'var(--lift)', 1, goal)}<div class="tiny muted" style="margin-top:6px">Estimated 1RM from your logged sets and tests${goal ? ` · goal line ${fmt(goal, 1)} kg by the end (+${fmt((m.gain - 1) * 100)} %)` : ''}.</div></div>`;
   }
-  // field tests
+  // field tests, incl. timed tests (5 km, HYROX simulation, …) labelled from the program
+  const timeLabels = {};
+  for (const s of Object.values(p.sessions)) for (const b of s.blocks) for (const it of b.items) if (it.test && it.test.m === 'time') timeLabels['t_' + it.test.id] = it.label;
+  for (const [k, l] of Object.entries(timeLabels)) {
+    const pts = Object.entries(db.enroll.tests).filter(([, t]) => t[k]).map(([d, t]) => ({x: d, y: t[k]})).sort((a, b) => a.x < b.x ? -1 : 1);
+    if (pts.length) h += `<div class="card"><div class="row"><span class="grow small" style="font-weight:600">${esc(l)} · lower is better</span><span class="small num">${fmtDur(pts[pts.length - 1].y)}</span></div>${lineChart(pts, 'var(--cardio)', 0)}</div>`;
+  }
   for (const [k, l, f] of [['sprint10', '10 m sprint (s)', v => fmt(v, 2) + ' s'], ['bronco', 'Bronco test', fmtDur]]) {
     const pts = Object.entries(db.enroll.tests).filter(([, t]) => t[k]).map(([d, t]) => ({x: d, y: t[k]})).sort((a, b) => a.x < b.x ? -1 : 1);
     if (pts.length) h += `<div class="card"><div class="row"><span class="grow small" style="font-weight:600">${l} · lower is better</span><span class="small num">${f(pts[pts.length - 1].y)}</span></div>${lineChart(pts, 'var(--cardio)', 2)}</div>`;
@@ -625,16 +639,122 @@ const PG_ACT = {
   'pg-end': () => { if (!confirm('End this program? Your logged sets and body data stay; the plan progress (done marks, tests, meal checks) is removed.')) return; db.enroll = null; S.pgWeek = null; save(); render(); toast('Program ended'); },
 };
 
+/* ---------- templates and questionnaire (Phase 2a) ---------- */
+// templates.js is loaded only when needed (same-origin script, allowed by the CSP)
+let tplPromise = null;
+function loadTemplates() {
+  if (window.FT_TPL) return Promise.resolve();
+  return tplPromise = tplPromise || new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = 'templates.js'; s.onload = res; s.onerror = () => { tplPromise = null; rej(new Error('offline')); };
+    document.head.appendChild(s);
+  });
+}
+const uiLang = () => (db.settings.lang || (navigator.language || 'en')).slice(0, 2) === 'de' ? 'de' : 'en';
+const ANS_ENUM = {lang: ['en', 'de'], level: ['beg', 'int', 'adv'], equip: ['gym', 'limited', 'home'], goal: ['gain', 'keep', 'lose'], diet: ['omni', 'flex', 'veg'],
+  duration: ['1', '3', '6', 'event'], variant: ['5k', '10k', '']};
+// questionnaire answers are health data: kept only in the enrollment (S18), whitelisted fields
+function sanitizeAnswers(a) {
+  if (!a || typeof a !== 'object') return undefined;
+  const o = {};
+  for (const [k, vals] of Object.entries(ANS_ENUM)) if (vals.includes(a[k])) o[k] = a[k];
+  if (typeof a.tpl === 'string' && /^[a-z-]{2,20}$/.test(a.tpl)) o.tpl = a.tpl;
+  if (inRange(a.days, 1, 7)) o.days = a.days;
+  if (inRange(a.match, 0, 6)) o.match = a.match;
+  const wd = v => Array.isArray(v) ? [...new Set(v.filter(d => Number.isInteger(d) && d >= 0 && d <= 6))] : [];
+  o.team = wd(a.team);
+  o.problems = Array.isArray(a.problems) ? a.problems.filter(p => ['shoulder', 'knee', 'back', 'neck'].includes(p)) : [];
+  o.excl = Array.isArray(a.excl) ? a.excl.filter(p => ['la', 'gl', 'nu', 'fi', 'eg'].includes(p)) : [];
+  o.nutrition = a.nutrition === true;
+  return o;
+}
+function pgQuiz(tplId) {
+  const t = FT_TPL.T[tplId], prev = db.enroll && db.enroll.answers && db.enroll.answers.tpl === tplId ? db.enroll.answers : {};
+  const s = db.settings, lang = uiLang();
+  const q = {lang: prev.lang || lang, level: prev.level || 'int', days: t.days.includes(prev.days) ? prev.days : t.days[Math.min(1, t.days.length - 1)],
+    team: prev.team || [], match: prev.match != null ? prev.match : (t.hasMatch ? 5 : null), equip: prev.equip || 'gym', problems: prev.problems || [],
+    goal: prev.goal || t.goal, diet: prev.diet || 'omni', excl: prev.excl || [], duration: prev.duration || '3', variant: prev.variant || (t.variants ? t.variants[0][0] : ''),
+    nutrition: prev.nutrition !== false};
+  const chips = (key, opts, multi) => `<div class="chips" data-qkey="${key}" data-multi="${multi ? 1 : ''}" style="flex-wrap:wrap">${opts.map(([v, l]) => {
+    const on = multi ? q[key].includes(v) : q[key] === v;
+    return `<button class="chip ${on ? 'on' : ''}" data-v="${esc(JSON.stringify(v))}">${esc(l)}</button>`; }).join('')}</div>`;
+  const wdays = FT_TPL.WD[lang].map((l, i) => [i, l]);
+  const lbl = (txt) => `<div class="field-label" style="margin-top:12px">${txt}</div>`;
+  const est = Object.fromEntries((t.maxes || []).map(k => [k, estimate1rm({SQ: 's-back-squat', BP: 's-barbell-bench-press', DL: 's-deadlift'}[k])]));
+  const nextMon = addDays(today(), (8 - parseD(today()).getDay()) % 7);
+  const body = `<div class="small muted">${esc(t.desc[lang])}</div>
+    ${t.variants ? lbl('Distance') + chips('variant', t.variants.map(([v, l]) => [v, l[lang]])) : ''}
+    ${lbl('Experience')}${chips('level', [['beg', 'Beginner'], ['int', 'Intermediate'], ['adv', 'Advanced']])}
+    ${lbl('Training sessions per week (besides team training)')}${chips('days', t.days.map(d => [d, String(d)]))}
+    ${t.team ? lbl(esc(t.teamLabel ? t.teamLabel[lang] : 'Team training days')) + chips('team', wdays, true) : ''}
+    ${t.hasMatch ? lbl('Match day') + chips('match', [...wdays, [null, 'None']]) : ''}
+    ${lbl('Equipment')}${chips('equip', [['gym', 'Full gym'], ['limited', 'Dumbbells / machines'], ['home', 'Home (bodyweight)']])}
+    ${lbl('Problem areas (exercises are swapped)')}${chips('problems', [['shoulder', 'Shoulder'], ['knee', 'Knee'], ['back', 'Lower back'], ...(t.neck ? [['neck', 'Neck']] : [])], true)}
+    ${(t.maxes || []).length ? lbl('Your 1RM (kg) — empty = estimate from your logs') + `<div class="grid2" style="grid-template-columns:1fr 1fr 1fr">${t.maxes.map(k => field('q-max-' + k, {SQ: 'Squat', BP: 'Bench', DL: 'Deadlift'}[k], db.enroll && db.enroll.maxes[k] || est[k] || '', 'kg')).join('')}</div>` : ''}
+    ${lbl('About you (for calories)')}<div class="grid2">
+      <div><label class="field-label" for="q-sex">Sex</label><select id="q-sex"><option value="m" ${s.sex !== 'f' ? 'selected' : ''}>Male</option><option value="f" ${s.sex === 'f' ? 'selected' : ''}>Female</option></select></div>
+      ${field('q-year', 'Birth year', s.birthYear || '', 'e.g. 1998', 'numeric')}${field('q-height', 'Height (cm)', s.heightCm || '', 'e.g. 182', 'numeric')}${field('q-kg', 'Weight (kg)', bodyKgOn(today()), 'kg')}</div>
+    ${lbl('Body goal')}${chips('goal', [['gain', 'Gain muscle'], ['keep', 'Keep weight'], ['lose', 'Lose fat']])}
+    ${field('q-target', 'Target weight (kg, optional)', db.enroll && db.enroll.targetKg || '', 'kg')}
+    ${lbl('Nutrition plan')}${chips('nutrition', [[true, 'Include'], [false, 'No thanks']])}
+    ${lbl('Diet style')}${chips('diet', [['omni', 'Everything'], ['flex', 'Meat max. 1× a day'], ['veg', 'Vegetarian']])}
+    ${lbl('Leave out (best effort — always check labels)')}${chips('excl', [['la', 'Lactose'], ['gl', 'Gluten'], ['nu', 'Nuts'], ['fi', 'Fish'], ['eg', 'Eggs']], true)}
+    ${lbl('Duration')}${chips('duration', [['1', '1 month'], ['3', '3 months'], ['6', '6 months'], ['event', 'Until a date']])}
+    <div class="grid2" style="margin-top:8px"><div><label class="field-label" for="q-start">Start (Monday)</label><input id="q-start" type="date" value="${nextMon}"></div>
+      <div><label class="field-label" for="q-event">Event / match date</label><input id="q-event" type="date" value=""></div></div>
+    ${lbl('Plan language')}${chips('lang', [['en', 'English'], ['de', 'Deutsch']])}
+    <div class="err" id="q-err" style="margin-top:10px"></div>`;
+  sheet(t.name[lang], body, `<button class="btn primary" id="q-go">Create my program</button>`, pnl => {
+    pnl.classList.add('tall');
+    pnl.addEventListener('click', e => {
+      const c = e.target.closest('[data-v]'), g = c && c.closest('[data-qkey]');
+      if (!g) return;
+      const key = g.dataset.qkey, v = JSON.parse(c.dataset.v);
+      if (g.dataset.multi) { const i = q[key].indexOf(v); i >= 0 ? q[key].splice(i, 1) : q[key].push(v); }
+      else q[key] = v;
+      $$('[data-v]', g).forEach(b => { const bv = JSON.parse(b.dataset.v); b.classList.toggle('on', g.dataset.multi ? q[key].includes(bv) : q[key] === bv); });
+    });
+    $('#q-go', pnl).onclick = () => {
+      const err = m => { $('#q-err', pnl).textContent = m; };
+      const start = $('#q-start', pnl).value, ev = $('#q-event', pnl).value;
+      const year = num($('#q-year', pnl).value), height = num($('#q-height', pnl).value), kg = num($('#q-kg', pnl).value), tgt = num($('#q-target', pnl).value);
+      if (!isDate(start) || parseD(start).getDay() !== 1) return err('Pick a Monday as the start.');
+      if (q.duration === 'event' && (!isDate(ev) || ev <= start)) return err('Enter the event date (after the start).');
+      if (!(kg > 30 && kg < 300)) return err('Enter your weight in kg.');
+      if (q.nutrition && !(year > 1920 && year < new Date().getFullYear() - 10 && height >= 120 && height <= 230)) return err('Birth year and height are needed for the nutrition plan.');
+      if (q.team.includes(q.match)) q.team = q.team.filter(d => d !== q.match);
+      const maxes = {};
+      for (const k of t.maxes || []) { const v = num($('#q-max-' + k, pnl).value); if (v > 0 && v <= 600) maxes[k] = r25(v); }
+      const ans = {...q, tpl: tplId, start, eventDate: ev, kg, sex: $('#q-sex', pnl).value, age: parseD(start).getFullYear() - year, height, targetKg: tgt > 30 ? tgt : undefined};
+      let res;
+      try { res = FT_TPL.generate(tplId, ans); } catch (e) { return err(e.message); }
+      const v = sanitizeProgram(res.program);                                  // S14: same checks as an imported file
+      if (v.errors) return err('This combination does not pass the safety checks: ' + v.errors[0]);
+      if (db.enroll && !confirm('Replace your current program? Its progress on this phone is ended.')) return;
+      // profile used for calories
+      Object.assign(db.settings, {sex: ans.sex, ...(year > 1920 ? {birthYear: year} : {}), ...(height >= 120 ? {heightCm: height} : {})});
+      if (!valOf('kg', today())) { db.days[today()] = db.days[today()] || {}; db.days[today()].kg = Math.round(kg * 10) / 10; }
+      db.programs = db.programs.filter(p => !(p.id.startsWith('gen-' + tplId + '-') && !(db.enroll && db.enroll.pid === p.id)));
+      db.programs.push(v.program);
+      db.enroll = {pid: v.program.id, start, maxes, base: {...maxes}, adj: {}, kcalAdj: 0, done: {}, mob: {}, tests: {}, food: {}, shop: {},
+        targetKg: ans.targetKg, answers: sanitizeAnswers(ans)};
+      save(); closeSheet(); S.tab = 'log'; S.date = today() < start ? start : today(); S.pgWeek = null; render();
+      toast(res.warnings.length ? res.warnings[0] : 'Your program is ready', !!res.warnings.length);
+    };
+  });
+}
+PG_ACT['pg-quiz'] = t => loadTemplates().then(() => pgQuiz(t.dataset.id), () => toast('Could not load the templates — check your connection'));
+
 // test inputs on the Today card (change event)
 function pgTestChange(inp) {
   const day = pgDay(S.date), [bi, ii] = inp.dataset.pgtest.split(':').map(Number), it = day.s.blocks[bi].items[ii], T = it.test, date = S.date;
   const raw = inp.value.trim();
-  let v = T.m === 'bronco' ? (/^\d+[:.]\d{1,2}$/.test(raw) ? +raw.split(/[:.]/)[0] * 60 + +raw.split(/[:.]/)[1] : num(raw)) : num(raw);
+  let v = T.m === 'bronco' || T.m === 'time' ? parseTime(raw) : num(raw);
   const key = pgTestKey(T), t = db.enroll.tests[date] || {};
   if (!raw) { delete t[key]; if (T.m === 'bw' && db.days[date]) delete db.days[date].kg; }
   else if (T.m === 'bw') { if (!(v > 20 && v < 400)) return toast('Enter a weight in kg'); db.days[date] = db.days[date] || {}; db.days[date].kg = Math.round(v * 10) / 10; }
   else if (T.m === 'sprint10') { if (!(v > 0.5 && v < 10)) return toast('Enter seconds, e.g. 1.85'); t[key] = Math.round(v * 100) / 100; }
   else if (T.m === 'bronco') { if (!(v > 120 && v < 1200)) return toast('Enter the time as m:ss, e.g. 5:20'); t[key] = v; }
+  else if (T.m === 'time') { if (!(v >= 30 && v <= 36000)) return toast('Enter the time as m:ss or h:mm:ss'); t[key] = v; }
   else { if (!(v > 0 && v < 600)) return toast('Enter kg'); t[key] = v; const old = pgMax(T.max); db.enroll.maxes[T.max] = r25(v * (T.reps === 3 ? 1.1 : 1)); if (!db.enroll.base[T.max]) db.enroll.base[T.max] = db.enroll.maxes[T.max];
     toast(`${T.max} 1RM ${old ? fmt(old, 1) + ' → ' : ''}${fmt(db.enroll.maxes[T.max], 1)} kg`); }
   if (Object.keys(t).length) db.enroll.tests[date] = t; else delete db.enroll.tests[date];
